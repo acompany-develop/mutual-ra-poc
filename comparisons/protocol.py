@@ -14,11 +14,11 @@ def load_bodies():
 
 
 def split_body(body: str):
-    """Keep the original protocol inline so self_measure covers all of it."""
+    """Keep the protocol inline so the launcher measures the whole program."""
     identity = body.index("# ---- this node's identity ----")
     framing = body.index("# length-prefixed JSON over TCP")
     role = body.index("def rendezvous():")
-    measurement = body.index("def self_measure():")
+    measurement = body.index("def self_measure(")
     entry = body.index("\nmain()\n")
     common = (body[:identity] + body[framing:role], body[measurement:entry])
     return common, body[role:measurement]

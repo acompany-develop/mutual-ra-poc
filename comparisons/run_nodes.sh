@@ -3,29 +3,8 @@
 # Source from a comparison after setting the node1 and node2 command arrays.
 : "${node1[0]:?missing NODE1 program}" "${node2[0]:?missing NODE2 program}"
 
-echo "== bring up one swtpm per node =="
-
-start_one() {
-    local name="$1"
-    local dir="/tmp/tpm/${name}"
-    local sock="${dir}.sock"
-    pkill -f "path=${sock}" 2>/dev/null || true
-    sleep 0.2
-    rm -rf "$dir"          # discard previous TPM state
-    mkdir -p "$dir"
-    rm -f "$sock" "${sock}.ctrl"
-    swtpm socket --tpm2 \
-        --tpmstate dir="$dir" \
-        --flags startup-clear \
-        --ctrl type=unixio,path="${sock}.ctrl" \
-        --server type=unixio,path="$sock" \
-        --daemon
-    echo "${name} (re)started -> swtpm:path=${sock}"
-}
-
-mkdir -p /tmp/tpm
-start_one n0
-start_one n1
+source scripts/prepare_tpms.sh
+prepare_tpms "${node1[0]}" "${node2[0]}"
 
 # Run the children directly so a rejected reference cannot strand a listener.
 python=$(uv run python -c 'import sys; print(sys.executable)')

@@ -4,7 +4,7 @@
 from pathlib import Path
 from textwrap import indent
 
-from comparisons.protocol import HEADER, load_bodies, replace_reference
+from comparisons.protocol import HEADER, load_bodies
 
 SINGLE_ENTRY = """
 if __name__ == "__main__":
@@ -50,9 +50,20 @@ def bind_quote_to_role(body: str) -> str:
 
 def render_role(name: str, body: str) -> str:
     # Keep even identical helpers local to their original role.
-    start = body.index("PEER_SRC = ")
-    end = body.index("\n", start) + 1
-    body = replace_reference(body[:start] + body[end:], "self_ref", "own file")
+    for marker in ("PEER_SRC = ", "    peer_ref = hashlib.sha256(PEER_SRC."):
+        start = body.index(marker)
+        end = body.index("\n", start) + 1
+        body = body[:start] + body[end:]
+
+    # The test script resets PCR 23 on both TPMs and extends each with the same file hash.
+    # Use the local PCR value directly as the expected peer PCR in verify_quote().
+    start = body.index("def expected_pcr(")
+    body = body[:start] + body[body.index("def derive_keys(", start) :]
+    body = body.replace("expected_pcr(peer_ref)", "pcr")
+    body = body.replace(
+        'peer ref (self-computed): %s" % (ME, peer_ref)',
+        'peer ref (local PCR): %s" % (ME, pcr.hex())',
+    )
     body = bind_quote_to_role(body)
     return f"\ndef {name}_main():\n" + indent(body, "    ") + "\n"
 

@@ -58,20 +58,25 @@ uv pip install -r requirements.txt
 - [cryptography](https://github.com/pyca/cryptography) == 50.0.0
 - [tpm2-pytss](https://github.com/tpm2-software/tpm2-pytss) == 2.3.1.dev69+g9d386fca1
 - [swtpm](https://github.com/stefanberger/swtpm) >= 0.10.1
+- [tpm2-tools](https://github.com/tpm2-software/tpm2-tools) for pre-launch measurement
 
 ## Mutual Attestation
 
 ### Usage
 
 ```bash
-# Transpile
+# Generate fresh nodes, including when upgrading from an earlier template
 pyreflect template.json .
 
-# E2E test
+# Measure both programs, launch the nodes and run mutual attestation
 ./run.sh
 
-# Compare with the true measurements
+# Compare each peer reference with the other node's file digest
 sha256sum *.py
+
+# Compare each TPM's PCR 23 with the value its peer logged as received
+tpm2_pcrread -T swtpm:path=/tmp/tpm/n0.sock sha256:23  # NODE1
+tpm2_pcrread -T swtpm:path=/tmp/tpm/n1.sock sha256:23  # NODE2
 ```
 
 ### Example
@@ -81,62 +86,74 @@ $ ./run.sh
 == bring up one swtpm per node ==
 n0 (re)started -> swtpm:path=/tmp/tpm/n0.sock
 n1 (re)started -> swtpm:path=/tmp/tpm/n1.sock
+PCR23 extended on swtpm:path=/tmp/tpm/n0.sock with SHA-256 of node___NODE1.py: 03bd9d66e424b93c2db8d0ca246f72174284949edf1ff9b3b8abeb72c14b6ec0
+PCR23 extended on swtpm:path=/tmp/tpm/n1.sock with SHA-256 of node___NODE2.py: 63fbfaefb6349987dec3b293c004d8cbad03c30495212eddaaa2414e151af235
 == run node 1 (listener, vTPM n0) in background ==
 [__NODE1] listening on 127.0.0.1:30303
 == run node 2 (connector, vTPM n1) ==
-[__NODE1] peer ref (self-computed): 7e7ea367afd6edee8809ae280acce84d0e961dd84a3025bf3d0c28e4d35530a9
-[__NODE2] peer ref (self-computed): 429046816658738eb123f3e5a7e75fe108c927ac893ce207bd22bde48df9fe4a
+[__NODE2] peer ref (self-computed): 03bd9d66e424b93c2db8d0ca246f72174284949edf1ff9b3b8abeb72c14b6ec0
 [__NODE2] peer AK hash (received) : <run-specific SHA-256>
+[__NODE2] PCR23 expected          : 636024f24445db98feae9e5d8bb870907f7ca6e620e8dc12e765051981802a59
+[__NODE2] PCR23 received          : 636024f24445db98feae9e5d8bb870907f7ca6e620e8dc12e765051981802a59
+[__NODE1] peer ref (self-computed): 63fbfaefb6349987dec3b293c004d8cbad03c30495212eddaaa2414e151af235
 [__NODE1] peer AK hash (received) : <run-specific SHA-256>
-[__NODE2] PCR23 recalculated      : c592d713f803b97ef841d408d1da7d10c3c6f4756bc37759addba39afdb7bd6e
-[__NODE1] PCR23 recalculated      : db786d682714ebcd3da81cddb7ad5803f629e0687901a8ca02cc6c0d76ed833e
-[__NODE2] PCR23 received          : c592d713f803b97ef841d408d1da7d10c3c6f4756bc37759addba39afdb7bd6e
-[__NODE1] PCR23 received          : db786d682714ebcd3da81cddb7ad5803f629e0687901a8ca02cc6c0d76ed833e
+[__NODE1] PCR23 expected          : a14e87fb02aefeebeab4183da9c3ca8f137c5e6d85d2774194c1b41965489496
+[__NODE1] PCR23 received          : a14e87fb02aefeebeab4183da9c3ca8f137c5e6d85d2774194c1b41965489496
 [__NODE2] peer __NODE1 : ATTESTATION VERIFIED
 [__NODE2] VK and SK established
 [__NODE1] peer __NODE2 : ATTESTATION VERIFIED
 [__NODE1] VK and SK established
-[__NODE1] peer says: 'hello from __NODE2' (AES-GCM authenticated)
 [__NODE2] peer says: 'hello from __NODE1' (AES-GCM authenticated)
+[__NODE1] peer says: 'hello from __NODE2' (AES-GCM authenticated)
 == done ==
 ```
 
 ```console
 $ sha256sum *.py
-429046816658738eb123f3e5a7e75fe108c927ac893ce207bd22bde48df9fe4a  node___NODE1.py
-7e7ea367afd6edee8809ae280acce84d0e961dd84a3025bf3d0c28e4d35530a9  node___NODE2.py
+03bd9d66e424b93c2db8d0ca246f72174284949edf1ff9b3b8abeb72c14b6ec0  node___NODE1.py
+63fbfaefb6349987dec3b293c004d8cbad03c30495212eddaaa2414e151af235  node___NODE2.py
 ```
 
 ### Protocol
 
-Since the roles of nodes $A$ and $B$ are symmetric, we describe the procedure for the case where node $A$ is the verifier and node $B$ is the attester.
+`run.sh` calls [the TPM setup script](scripts/prepare_tpms.sh) to start a separate software TPM for each node and measure both programs before launching either one.
+For each TPM, the script resets Platform Configuration Register (PCR) 23 with [`tpm2_pcrreset`](https://tpm2-tools.readthedocs.io/en/latest/man/tpm2_pcrreset.1/) and extends its SHA-256 bank once with [`tpm2_pcrextend`](https://tpm2-tools.readthedocs.io/en/latest/man/tpm2_pcrextend.1/).
+The input to the extension is the SHA-256 digest of the exact Python file that the script will launch.
+The nodes read PCR 23 during attestation without opening their own source files or modifying the PCR.
+They reject the all-zero reset value so that an unmeasured node cannot proceed to the quote.
 
-1. $A$ reproduces $B$'s exact source code with Kleene's trick.
+Both nodes act as verifiers and attesters. The following steps describe how $A$ verifies $B$.
+
+1. $A$ reconstructs $B$'s exact source code with PyReflect and hashes it to obtain the reference digest $d_B$.
 2. $A$ generates an ephemeral P-256 ECDH key and a 32-byte challenge nonce, and exchanges the public key and nonce with $B$.
-3. $A$ computes the ECDH shared secret $Z$ from the $B$'s public key, and derives following two keys from it:
+3. $A$ uses $B$'s public key to compute the ECDH shared secret $Z$ and derives two keys from it.
    - $\mathit{VK}:=\mathtt{HMAC\_SHA256}\left(\mathit{key}=Z, \mathit{data}=\mathtt{"VK"}\right)$ (the *Verification Key*)
    - $\mathit{SK}:=\mathtt{HMAC\_SHA256}\left(\mathit{key}=Z, \mathit{data}=\mathtt{"SK"}\right)$ (the *Session Key*)
-4. $B$ creates an ECDSA Attestation Key (AK) within its own TPM, reset Platform Configuration Register (PCR) 23, and then extend PCR 23 with the SHA-256 digest of its own source on disk.
-5. $B$ creates a TPM quote.
-   This quote binds the digest of PCR 23 (as the `pcrDigest`) and the session data $\mathtt{SHA256}\left(\mathit{nonce}_{A} \parallel \mathit{pub}_{B} \parallel \mathit{pub}_{A} \parallel \mathit{VK} \right)$ (as `extraData`), and is signed by the AK public key.
+4. $B$ creates an ECDSA Attestation Key (AK) in its TPM and reads PCR 23.
+5. $B$ asks the TPM to sign a quote with the AK.
+   The quote binds the SHA-256 digest of PCR 23 (`pcrDigest`) to the session data $\mathtt{SHA256}\left(\mathit{nonce}_{A} \parallel \mathit{pub}_{B} \parallel \mathit{pub}_{A} \parallel \mathit{VK} \right)$ (`extraData`).
 6. $B$ returns the AK public key, PCR 23 value, quote and signature.
-7. $A$ verifies $B$'s quote:
-   - Validates the quote signature against the AK public key
-   - Compares the quote's `extraData` and `pcrDigest` with their expected values.
-     Here, the expected `extraData` is derived from the shared session data and `pcrDigest` is derived from the reproduced source code.
+7. $A$ verifies the quote signature with the AK public key, checks the quote metadata and compares `extraData` with the expected session digest.
+   The test script resets PCR 23 to zero and extends it once with the file digest. Using the reference digest $d_B$, $A$ therefore expects $\mathit{PCR}_{B} = \mathtt{SHA256}(0^{256} \parallel d_B)$, where $0^{256}$ is 32 zero bytes.
+   It checks that the received PCR equals $\mathit{PCR}_{B}$ and that the signed `pcrDigest` equals $\mathtt{SHA256}(\mathit{PCR}_{B})$.
 8. After successful verification, $A$ and $B$ exchange messages encrypted and authenticated with AES-256-GCM under $\mathit{SK}$.
-
-Here, each node has its own individual TPM.
 
 ### Sequence diagram
 
 ```mermaid
 sequenceDiagram
-  autoNumber
+  autonumber
+  participant L as run.sh
   participant ATPM as A's TPM
   participant A as __NODE2 (Connector)
   participant B as __NODE1 (Listener)
   participant BTPM as B's TPM
+
+  Note over L, BTPM: Pre-launch measurement with tpm2-tools
+  L ->> BTPM: Reset PCR 23 and extend with SHA256(B's file)
+  L ->> ATPM: Reset PCR 23 and extend with SHA256(A's file)
+  L ->> B: Launch listener
+  L ->> A: Launch connector
 
   Note over A, B: Reference value derivation
   par
@@ -152,7 +169,7 @@ sequenceDiagram
     A ->> A: Generate ECDH key pair
     A ->> A: Generate nonce
   and
-    B ->> B: Genetate ECDH key pair
+    B ->> B: Generate ECDH key pair
     B ->> B: Generate nonce
   end
   A ->> B: A's pubkey and nonce
@@ -170,11 +187,6 @@ sequenceDiagram
     A ->> ATPM: Create AK
     ATPM ->> ATPM: Generate AK key pair
     ATPM -->> A: AK pub
-    A ->> ATPM: Reset PCR 23
-    ATPM ->> ATPM: Reset PCR 23
-    A ->> A: Hash its own on-disk source
-    A ->> ATPM: Extend A's digest to PCR 23
-    ATPM ->> ATPM: Extend PCR 23
     A ->> ATPM: Read PCR 23
     ATPM -->> A: PCR 23
     A ->> A: qualifyingData := SHA256(n_B||pub_A||pub_B||VK)
@@ -193,6 +205,7 @@ sequenceDiagram
     A ->> A: Validate B's quote metadata
     A ->> A: Compare B's extraData<br>with SHA256(n_A||pub_B||pub_A||VK)
     A ->> A: Compare B's PCR 23<br>with B's reference PCR 23<br>derived from B's reference value
+    A ->> A: Compare signed pcrDigest<br>with SHA256(B's reference PCR 23)
   and
     Note over B: Verify A's evidence
   end
@@ -205,9 +218,13 @@ sequenceDiagram
 This PoC uses a software TPM emulator ([swtpm](https://github.com/stefanberger/swtpm)) running in userland instead of an actual TPM. Therefore, there is no hardware Root of Trust (RoT).
 Consequently, validation of the AK public key (such as verifying its association with the EK public key or validating the EK certificate) has not been implemented.
 
-In this PoC, node measurements are extended into a resettable PCR23, and the measurement and PCR extend operations are performed by the node itself, running in userland.
-Therefore, strictly speaking, there is no guarantee that the hash digest of the currently executing program has been extended into PCR 23.
-To implement this for attestation in a production environment, node measurements must be extended into a non-resettable PCR (such as PCR10), and the measurement and extension operations must be executed within the TCB (e.g., Linux Integrity Measurement Architecture).
+**PCR 23 is for testing only.** A user-space process with TPM access can [reset PCR 23](https://tpm2-tools.readthedocs.io/en/latest/man/tpm2_pcrreset.1/) and extend it with the expected file digest even if a different program is running.
+A valid quote over PCR 23 therefore cannot establish which program actually ran.
+This PoC trusts the test script to launch the file it measured. The file can change between measurement and execution, and the measurement excludes the interpreter and imported libraries.
+
+For production on Linux, use [Linux Integrity Measurement Architecture (IMA)](https://ima-doc.readthedocs.io/en/latest/ima-concepts.html) with **PCR 10**, which user space cannot reset.
+The kernel and its IMA policy are part of the trusted computing base (TCB). Configure the policy so the kernel measures the node scripts, the Python interpreter and the libraries they load, and extends PCR 10 with the corresponding measurements.
+The verifier should [replay the IMA measurement log](https://ima-doc.readthedocs.io/en/latest/event-log-format.html) to check it against the signed quote, then compare the node script's recorded digest with the reference digest derived from the reconstructed source.
 
 For comparison, see the examples using [signed reference values](comparisons/signed/) and [a shared source file](comparisons/single/).
 
