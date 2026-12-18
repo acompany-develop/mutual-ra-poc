@@ -9,12 +9,20 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 from comparisons.single.prepare import prepare
 
 
 def functions(body):
     return {fn.name: fn for fn in body if isinstance(fn, ast.FunctionDef)}
+
+
+def load_helper(role, name):
+    # Evaluate only this nested function, without starting either node.
+    namespace = {"hashlib": hashlib}
+    exec(ast.unparse(functions(role.body)[name]), namespace)
+    return namespace[name]
 
 
 def without_qualifying_data(body):
@@ -53,24 +61,43 @@ class SingleFileTests(unittest.TestCase):
                     self.assertEqual(len(calls), 1)
                     argument = calls[0].args.pop()
                     self.assertEqual(ast.unparse(argument), identity)
-                expected = re.sub(r"(?m)^PEER_SRC = .*$", "", node["code"])
+                expected = re.sub(
+                    r"(?m)^(PEER_SRC|    peer_ref) = .*$", "", node["code"]
+                )
+                expected = expected.replace("expected_pcr(peer_ref)", "pcr")
                 expected = expected.replace(
-                    'hashlib.sha256(PEER_SRC.encode("utf-8")).hexdigest()', "self_ref"
-                ).replace("peer ref (self-computed)", "peer ref (own file)")
+                    "peer ref (self-computed)", "peer ref (local PCR)"
+                )
+                expected = expected.replace("(ME, peer_ref)", "(ME, pcr.hex())")
+                expected_body = ast.parse(expected).body
+                expected_body.remove(functions(expected_body)["expected_pcr"])
                 self.assertEqual(
                     without_qualifying_data(body),
-                    without_qualifying_data(ast.parse(expected).body),
+                    without_qualifying_data(expected_body),
                 )
+
+    def test_each_role_reads_the_local_pcr_and_rejects_reset_state(self):
+        self.assertNotRegex(
+            self.node.read_text(), r"\b(?:pcr_reset|pcr_extend|open|read_bytes)\("
+        )
+        for name in ("NODE1_main", "NODE2_main"):
+            with self.subTest(role=name):
+                measure = load_helper(self.roles[name], "self_measure")
+                tpm = Mock(spec_set=["pcr_read"])
+                selection = object()
+                value = bytes(range(32))
+                tpm.pcr_read.return_value = (None, None, [value])
+                self.assertEqual(measure(tpm, selection), value)
+                tpm.pcr_read.assert_called_once_with(selection)
+                tpm.pcr_read.return_value = (None, None, [bytes(32)])
+                with self.assertRaises(ValueError):
+                    measure(tpm, selection)
 
     def test_qualifying_data_binds_the_attester_id(self):
         inputs = (bytes(range(32)), b"own", b"peer", b"k" * 32)
         for name in ("NODE1_main", "NODE2_main"):
             with self.subTest(role=name):
-                # Run only the nested helper, without starting either node.
-                helper = functions(self.roles[name].body)["qualifying_data"]
-                namespace = {"hashlib": hashlib}
-                exec(ast.unparse(helper), namespace)
-                qualify = namespace["qualifying_data"]
+                qualify = load_helper(self.roles[name], "qualifying_data")
                 for node_id in ("__NODE1", "__NODE2"):
                     expected = hashlib.sha256(
                         b"".join(inputs) + node_id.encode("ascii")

@@ -1,7 +1,7 @@
 # Comparison with a shared source file
 
 This example compares the [PyReflect PoC](../../README.md) with a deployment where both nodes run identical copies of one Python file.
-Each node uses its own SHA-256 file digest as the peer reference and checks the attester's role in its signed TPM quote.
+Each node uses its local PCR 23 value as the expected peer PCR and checks the attester's role in its signed TPM quote.
 
 ## Run
 
@@ -15,7 +15,7 @@ sha256sum comparisons/single/build/node.py
 For an installation without PyReflect, use `uv pip install -r comparisons/requirements.txt` in the [setup instructions](../../README.md#setup).
 
 The first run builds `build/node.py`. The launcher rebuilds it when the template or generator changes.
-Both logged `peer ref` values should match the hash of that file.
+The file digest printed by `sha256sum` is the input to each TPM's PCR extension. Both nodes should report the same PCR 23 value.
 Both nodes should print `ATTESTATION VERIFIED` and `AES-GCM authenticated`.
 
 ## How it works
@@ -25,10 +25,15 @@ Both nodes should print `ATTESTATION VERIFIED` and `AES-GCM authenticated`.
 The generator preserves duplicate code so that the measured file includes both implementations in full.
 The generator changes how the nodes derive the peer reference and how they bind the selected role to the quote.
 
-[run.sh](run.sh) starts the program twice with separate vTPMs.
+[run.sh](run.sh) starts two software TPMs before launching either role.
+The launcher uses `tpm2_pcrreset` and `tpm2_pcrextend` to reset each TPM's PCR 23 and extend it once with the SHA-256 digest of the shared file.
+This measurement covers both role implementations.
+
+The launcher starts the program twice with separate vTPMs.
 The positional argument `NODE1` calls `NODE1_main()` (listener) and `NODE2` calls `NODE2_main()` (connector).
-Each process measures its own file once and uses that digest for both its local PCR extension and its expected peer PCR.
-The measurement covers the code for both roles, so both processes have the same expected PCR value.
+Each process reads PCR 23 from its TPM during attestation and compares the peer's reported PCR directly with that local value.
+It also checks that the signed `pcrDigest` equals SHA-256 of the local PCR value.
+The [limitations of pre-launch measurement](../../README.md#notes) apply here too. If both copies change identically, the PCRs will still match.
 
 ## Role verification
 
