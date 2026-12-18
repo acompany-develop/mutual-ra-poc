@@ -55,7 +55,7 @@ uv pip install -r requirements.txt
 - Python >= 3.12
 - [uv](https://github.com/astral-sh/uv) >= 0.11.3
 - [PyReflect](https://github.com/acompany-develop/PyReflect) == 0.1.0
-- [cryptography](https://github.com/pyca/cryptography) == 49.0.0
+- [cryptography](https://github.com/pyca/cryptography) == 50.0.0
 - [tpm2-pytss](https://github.com/tpm2-software/tpm2-pytss) == 2.3.1.dev69+g9d386fca1
 - [swtpm](https://github.com/stefanberger/swtpm) >= 0.10.1
 
@@ -208,6 +208,8 @@ Consequently, validation of the AK public key (such as verifying its association
 In this PoC, node measurements are extended into a resettable PCR23, and the measurement and PCR extend operations are performed by the node itself, running in userland.
 Therefore, strictly speaking, there is no guarantee that the hash digest of the currently executing program has been extended into PCR 23.
 To implement this for attestation in a production environment, node measurements must be extended into a non-resettable PCR (such as PCR10), and the measurement and extension operations must be executed within the TCB (e.g., Linux Integrity Measurement Architecture).
+
+For comparison, see the examples using [signed reference values](comparisons/signed/) and [a shared source file](comparisons/single/).
 
 ## Historical Note
 

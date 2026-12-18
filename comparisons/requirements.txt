@@ -1,0 +1,2 @@
+cryptography == 50.0.0
+git+https://github.com/tpm2-software/tpm2-pytss@9d386fca1c6709cd89f5b42f05a7edc97fef7a9d
